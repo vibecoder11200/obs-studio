@@ -46,7 +46,11 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Name: "portablemode"; Description: "Portable mode (keep settings and plugins inside the install folder)"; GroupDescription: "Install mode:"; Flags: unchecked
 
 [Files]
-Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+; The package root carries a portable_mode marker so the portable ZIP works out
+; of the box. Copying it into {app} would force portable mode on every install,
+; which then tries to write config under Program Files. The portablemode task
+; creates the marker itself in [Code].
+Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion; Excludes: "portable_mode"
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\bin\64bit\obs64.exe"
