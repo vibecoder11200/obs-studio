@@ -52,6 +52,12 @@ Name: "portablemode"; Description: "Portable mode (keep settings and plugins ins
 ; creates the marker itself in [Code].
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion; Excludes: "portable_mode"
 
+[InstallDelete]
+; A marker left by an earlier portable-mode install would keep this install in
+; portable mode, because [Files] no longer replaces the file. [Code] recreates
+; it after this point when the portablemode task is selected.
+Type: files; Name: "{app}\portable_mode"
+
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\bin\64bit\obs64.exe"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\bin\64bit\obs64.exe"; Tasks: desktopicon
@@ -69,6 +75,12 @@ Filename: "{syswow64}\regsvr32.exe"; Parameters: "/s ""{app}\core\win-dshow\data
 ; Unregister in reverse order; errors ignored on purpose (partial installs).
 Filename: "{syswow64}\regsvr32.exe"; Parameters: "/u /s ""{app}\core\win-dshow\data\lvc920x86.dll"""; Flags: runhidden; RunOnceId: "UnregX86"
 Filename: "{sys}\regsvr32.exe"; Parameters: "/u /s ""{app}\core\win-dshow\data\lvc920x64.dll"""; Flags: runhidden; RunOnceId: "UnregX64"
+
+[UninstallDelete]
+; [Code] writes the marker with SaveStringToFile, which the uninstaller does
+; not track, so a portable-mode install would otherwise leave it behind and a
+; later normal install would silently start in portable mode again.
+Type: files; Name: "{app}\portable_mode"
 
 [Code]
 procedure CurStepChanged(CurStep: TSetupStep);
