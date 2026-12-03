@@ -1,0 +1,11 @@
+#pragma once
+
+/* Registry location and compiled default of the virtual camera identity.
+ * Generated from the same VIRTUALCAM_* values the camera module compiles in
+ * (see cmake/windows/virtualcam-brand.cmake), so the dialog and the module
+ * cannot disagree about where the identity lives or what the build default is. */
+
+#define VCAM_IDENTITY_KEY_W L"SOFTWARE\\@VIRTUALCAM_BRAND_COMPANY@\\Identity"
+
+#define VCAM_IDENTITY_DEFAULT_NAME_W L"@VIRTUALCAM_BRAND_NAME@"
+#define VCAM_IDENTITY_DEFAULT_VIDPID_W L"@VIRTUALCAM_DEVICE_VIDPID@"

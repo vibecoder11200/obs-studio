@@ -44,3 +44,10 @@ target_sources(
     dialogs/OBSWhatsNew.cpp
     dialogs/OBSWhatsNew.hpp
 )
+
+if(OS_WINDOWS)
+  # Windows-only identity plumbing for the virtual camera dialog: locating the
+  # elevated helper, reading the applied identity, and validating edits. Kept
+  # Qt-free so it stays unit-testable on its own.
+  target_sources(obs-studio PRIVATE dialogs/vcam-identity.cpp dialogs/vcam-identity.hpp)
+endif()

@@ -10,11 +10,10 @@
 #include "moc_OBSBasicVCamConfig.cpp"
 
 #ifdef _WIN32
-#include <windows.h>
-#include <shellapi.h>
+#include "vcam-identity.hpp"
 
 #include <QCoreApplication>
-#include <QFileInfo>
+#include <QGuiApplication>
 #include <QMessageBox>
 #endif
 
@@ -51,39 +50,11 @@ static const VCamPreset presets[] = {
 	{"USB2.0 HD UVC WebCam", "13D3", "56A2", VCAM_SERIAL_LOCATION},
 	{"HD Camera", "0408", "1110", VCAM_SERIAL_LOCATION},
 };
+
+static const int preset_count = (int)(sizeof(presets) / sizeof(presets[0]));
 #endif /* _WIN32 || __linux__ */
 
 #ifdef _WIN32
-/* Non-elevated read of the stored identity under HKLM\...\Identity (the
- * key is world-readable). Mirrors VIRTUALCAM_IDENTITY_KEY_W, which the
- * frontend cannot include (it is generated for the module only). */
-static bool ReadIdentityValue(const wchar_t *value, wchar_t *out, size_t out_chars)
-{
-	DWORD size = (DWORD)(out_chars * sizeof(wchar_t));
-
-	out[0] = L'\0';
-	return RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Logitech\\Identity", value, RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
-			    nullptr, out, &size) == ERROR_SUCCESS &&
-	       out[0] != L'\0';
-}
-
-static bool RegValidHexText(const wchar_t *str)
-{
-	size_t len = wcslen(str);
-
-	if (len != 4) {
-		return false;
-	}
-
-	for (const wchar_t *p = str; *p; ++p) {
-		if (!iswxdigit(*p)) {
-			return false;
-		}
-	}
-
-	return true;
-}
-
 /* Random serial in the format of the given vid/pid (QRandomGenerator is
  * CSPRNG-backed). */
 static QString GenerateSerialFor(const wchar_t *vid, const wchar_t *pid)
@@ -153,66 +124,30 @@ OBSBasicVCamConfig::OBSBasicVCamConfig(const VCamConfig &_config, bool _vcamActi
 	ui->identityGenerate->setVisible(false);
 	ui->identityReset->setVisible(false);
 	ui->identityHint->setVisible(false);
-#endif
 
-	/* Display the stored identity at open, then select the matching
-	 * preset with signals blocked so no generation path fires. */
-	QString storedName;
-#ifdef _WIN32
-	wchar_t sName[128];
-	wchar_t sVid[16];
-	wchar_t sPid[16];
-	wchar_t sSerial[33];
-
-	if (ReadIdentityValue(L"Name", sName, _countof(sName))) {
-		storedName = QString::fromWCharArray(sName);
-		ui->identityName->setText(storedName);
-	}
-	if (ReadIdentityValue(L"Vid", sVid, _countof(sVid)) && ReadIdentityValue(L"Pid", sPid, _countof(sPid)) &&
-	    RegValidHexText(sVid) && RegValidHexText(sPid)) {
-		ui->identityVid->setText(QString::fromWCharArray(sVid).toUpper());
-		ui->identityPid->setText(QString::fromWCharArray(sPid).toUpper());
-	}
-	if (ReadIdentityValue(L"Serial", sSerial, _countof(sSerial))) {
-		ui->identitySerial->setText(QString::fromWCharArray(sSerial));
-	}
-
-	QString storedVid = ui->identityVid->text();
-	QString storedPid = ui->identityPid->text();
-	int match = -1;
-	if (storedVid.size() == 4 && storedPid.size() == 4) {
-		for (int i = 0; i < (int)(sizeof(presets) / sizeof(presets[0])); ++i) {
-			if (storedVid.compare(QLatin1String(presets[i].vid), Qt::CaseInsensitive) == 0 &&
-			    storedPid.compare(QLatin1String(presets[i].pid), Qt::CaseInsensitive) == 0) {
-				match = i;
-				break;
-			}
-		}
-	}
-#elif defined(__linux__)
 	/* The stored label is the config value written by this dialog. */
 	const char *storedLabel = config_get_string(App()->GetUserConfig(), "VirtualCamera", "CardLabel");
+	QString storedName;
 	if (storedLabel && *storedLabel) {
 		storedName = QString::fromUtf8(storedLabel).left(31);
 		ui->identityName->setText(storedName);
 	}
+
 	int match = -1;
 	if (!storedName.isEmpty()) {
-		for (int i = 0; i < (int)(sizeof(presets) / sizeof(presets[0])); ++i) {
+		for (int i = 0; i < preset_count; ++i) {
 			if (storedName.compare(QLatin1String(presets[i].name)) == 0) {
 				match = i;
 				break;
 			}
 		}
 	}
-#endif
 
-	/* Select the matching preset (vid/pid on Windows, name on Linux),
-	 * Custom otherwise — without firing the generate path. */
-	const int count = (int)(sizeof(presets) / sizeof(presets[0]));
+	/* Select the matching preset without firing the generate path. */
 	ui->identityPreset->blockSignals(true);
-	ui->identityPreset->setCurrentIndex(match >= 0 ? match : count);
+	ui->identityPreset->setCurrentIndex(match >= 0 ? match : preset_count);
 	ui->identityPreset->blockSignals(false);
+#endif
 
 	connect(ui->identityPreset, &QComboBox::currentIndexChanged, this,
 		&OBSBasicVCamConfig::IdentityPresetChanged);
@@ -220,6 +155,11 @@ OBSBasicVCamConfig::OBSBasicVCamConfig(const VCamConfig &_config, bool _vcamActi
 #ifdef _WIN32
 	connect(ui->identityGenerate, &QPushButton::clicked, this, &OBSBasicVCamConfig::IdentityGenerate);
 	connect(ui->identityReset, &QPushButton::clicked, this, &OBSBasicVCamConfig::IdentityReset);
+
+	/* Show the identity the last registration applied. Without this the
+	 * fields stay blank on a stock install (the compiled identity carries no
+	 * registry override), which reads as "the dialog lost my identity". */
+	ReloadIdentity();
 #endif
 #endif /* _WIN32 || __linux__ */
 
@@ -335,9 +275,8 @@ void OBSBasicVCamConfig::UpdateConfig()
 void OBSBasicVCamConfig::IdentityPresetChanged()
 {
 	/* "Custom" (last entry) keeps whatever is in the fields. */
-	const int count = (int)(sizeof(presets) / sizeof(presets[0]));
 	int index = ui->identityPreset->currentIndex();
-	if (index < 0 || index >= count) {
+	if (index < 0 || index >= preset_count) {
 		return;
 	}
 
@@ -352,8 +291,41 @@ void OBSBasicVCamConfig::IdentityPresetChanged()
 }
 
 #ifdef _WIN32
-static QString FindVcamctl();
-static bool RunVcamctlElevated(QWidget *parent, const QString &vcamctl, const QStringList &args);
+/* Fills the fields from the identity the last registration applied (or the
+ * pending overrides), then records that state so Apply can send only the
+ * fields the user actually edited. */
+void OBSBasicVCamConfig::ReloadIdentity()
+{
+	const vcam_identity::StoredIdentity stored = vcam_identity::read_identity();
+
+	ui->identityName->setText(QString::fromStdWString(stored.values.name));
+	ui->identityVid->setText(QString::fromStdWString(stored.values.vid).toUpper());
+	ui->identityPid->setText(QString::fromStdWString(stored.values.pid).toUpper());
+	ui->identitySerial->setText(QString::fromStdWString(stored.values.serial));
+
+	loadedIdentity.name = ui->identityName->text().toStdWString();
+	loadedIdentity.vid = ui->identityVid->text().toStdWString();
+	loadedIdentity.pid = ui->identityPid->text().toStdWString();
+	loadedIdentity.serial = ui->identitySerial->text().toStdWString();
+
+	int match = -1;
+	if (loadedIdentity.vid.size() == 4 && loadedIdentity.pid.size() == 4) {
+		const QString vid = ui->identityVid->text();
+		const QString pid = ui->identityPid->text();
+
+		for (int i = 0; i < preset_count; ++i) {
+			if (vid.compare(QLatin1String(presets[i].vid), Qt::CaseInsensitive) == 0 &&
+			    pid.compare(QLatin1String(presets[i].pid), Qt::CaseInsensitive) == 0) {
+				match = i;
+				break;
+			}
+		}
+	}
+
+	ui->identityPreset->blockSignals(true);
+	ui->identityPreset->setCurrentIndex(match >= 0 ? match : preset_count);
+	ui->identityPreset->blockSignals(false);
+}
 #endif
 
 void OBSBasicVCamConfig::IdentityApply()
@@ -380,145 +352,136 @@ void OBSBasicVCamConfig::IdentityApply()
 	UNUSED_PARAMETER(pid);
 	UNUSED_PARAMETER(serial);
 #else
-	if (name.isEmpty()) {
-		QMessageBox::warning(this, QTStr("Basic.VCam.Identity.Title"), QTStr("Basic.VCam.Identity.InvalidName"));
-		return;
-	}
+	vcam_identity::Identity wanted;
+	wanted.name = name.toStdWString();
+	wanted.vid = vid.toStdWString();
+	wanted.pid = pid.toStdWString();
+	wanted.serial = serial.toStdWString();
 
-	QRegularExpression hex(QStringLiteral("^[0-9A-Fa-f]{4}$"));
-	if (vid.isEmpty() != pid.isEmpty() || (!vid.isEmpty() && !hex.match(vid).hasMatch()) ||
-	    (!pid.isEmpty() && !hex.match(pid).hasMatch())) {
+	switch (vcam_identity::validate(wanted)) {
+	case vcam_identity::ValidationError::None:
+		break;
+	case vcam_identity::ValidationError::Name:
+		QMessageBox::warning(this, QTStr("Basic.VCam.Identity.Title"),
+				     QTStr("Basic.VCam.Identity.InvalidName"));
+		return;
+	case vcam_identity::ValidationError::VidPid:
 		QMessageBox::warning(this, QTStr("Basic.VCam.Identity.Title"),
 				     QTStr("Basic.VCam.Identity.InvalidVidPid"));
 		return;
-	}
-
-	/* ASCII-only (real USB serials are ASCII; Qt's \w is Unicode-aware —
-	 * a non-ASCII serial would be a detector tell). */
-	QRegularExpression serialRe(QStringLiteral("^[A-Za-z0-9-_.& ]{1,32}$"));
-	if (!serial.isEmpty() && !serialRe.match(serial).hasMatch()) {
+	case vcam_identity::ValidationError::Serial:
 		QMessageBox::warning(this, QTStr("Basic.VCam.Identity.Title"),
 				     QTStr("Basic.VCam.Identity.InvalidSerial"));
 		return;
-	}
-
-	QString vcamctl = FindVcamctl();
-	if (vcamctl.isEmpty()) {
+	case vcam_identity::ValidationError::SerialFormat:
 		QMessageBox::warning(this, QTStr("Basic.VCam.Identity.Title"),
-				     QTStr("Basic.VCam.Identity.NoHelper"));
+				     QTStr("Basic.VCam.Identity.InvalidSerialFormat"));
 		return;
 	}
 
-	QStringList args = {QStringLiteral("set"), QStringLiteral("--name"), name};
-	if (!vid.isEmpty()) {
-		args << QStringLiteral("--vid") << vid << QStringLiteral("--pid") << pid;
-	}
-	if (!serial.isEmpty()) {
-		args << QStringLiteral("--serial") << serial;
-	}
-
-	if (!RunVcamctlElevated(this, vcamctl, args)) {
+	/* Only edited fields are sent: an untouched Apply must not freeze the
+	 * current identity into registry overrides, and a cleared field asks
+	 * for that override to be removed. */
+	const std::vector<std::wstring> args = vcam_identity::diff_args(loadedIdentity, wanted);
+	if (args.empty()) {
+		QMessageBox::information(this, QTStr("Basic.VCam.Identity.Title"),
+					 QTStr("Basic.VCam.Identity.NoChanges"));
 		return;
 	}
 
-	QMessageBox::information(this, QTStr("Basic.VCam.Identity.Title"),
-				 QTStr("Basic.VCam.Identity.ApplyRequested"));
+	const std::wstring helper = vcam_identity::find_helper(QCoreApplication::applicationDirPath().toStdWString());
+	if (helper.empty()) {
+		QMessageBox::warning(this, QTStr("Basic.VCam.Identity.Title"), QTStr("Basic.VCam.Identity.NoHelper"));
+		return;
+	}
+
+	QGuiApplication::setOverrideCursor(Qt::WaitCursor);
+	const vcam_identity::RunResult result = vcam_identity::run_elevated(helper, args);
+	QGuiApplication::restoreOverrideCursor();
+
+	switch (result.status) {
+	case vcam_identity::RunResult::Status::Cancelled:
+		QMessageBox::information(this, QTStr("Basic.VCam.Identity.Title"),
+					 QTStr("Basic.VCam.Identity.ApplyCancelled"));
+		return;
+	case vcam_identity::RunResult::Status::TimedOut:
+		QMessageBox::warning(this, QTStr("Basic.VCam.Identity.Title"),
+				     QTStr("Basic.VCam.Identity.ApplyTimeout"));
+		return;
+	case vcam_identity::RunResult::Status::Failed:
+		QMessageBox::warning(this, QTStr("Basic.VCam.Identity.Title"),
+				     QTStr("Basic.VCam.Identity.ApplyStartFailed").arg((qulonglong)result.error));
+		return;
+	case vcam_identity::RunResult::Status::Completed:
+		break;
+	}
+
+	if (result.exit_code != 0) {
+		QMessageBox::warning(this, QTStr("Basic.VCam.Identity.Title"),
+				     QTStr("Basic.VCam.Identity.ApplyExitCode").arg((qulonglong)result.exit_code));
+		return;
+	}
+
+	ReloadIdentity();
+	QMessageBox::information(this, QTStr("Basic.VCam.Identity.Title"), QTStr("Basic.VCam.Identity.ApplySucceeded"));
 #endif /* __linux__ */
 }
 
 #ifdef _WIN32
-/* The helper ships next to the module DLLs (bin/64bit/../core/win-dshow/data
- * in installed and portable layouts, next to obs64 in dev rundirs). */
-static QString FindVcamctl()
-{
-	QString dir = QCoreApplication::applicationDirPath();
-	QStringList candidates = {
-		dir + QStringLiteral("/../core/win-dshow/data/vcamctl.exe"),
-		dir + QStringLiteral("/vcamctl.exe"),
-	};
-
-	for (const QString &path : candidates) {
-		if (QFileInfo::exists(path)) {
-			return QFileInfo(path).absoluteFilePath();
-		}
-	}
-
-	return QString();
-}
-
-/* Quotes one argument for a Windows command line per CommandLineToArgvW
- * rules: backslash runs preceding a quote (or the closing delimiter) are
- * doubled so an embedded quote can never split the argument. */
-static QString QuoteWinArg(const QString &arg)
-{
-	QString out;
-	int backslashes = 0;
-
-	for (const QChar &c : arg) {
-		if (c == QLatin1Char('\\')) {
-			backslashes++;
-			continue;
-		}
-		if (c == QLatin1Char('"')) {
-			out += QString(backslashes * 2 + 1, QLatin1Char('\\'));
-		} else if (backslashes > 0) {
-			out += QString(backslashes, QLatin1Char('\\'));
-		}
-		backslashes = 0;
-		out += c;
-	}
-	out += QString(backslashes * 2, QLatin1Char('\\'));
-
-	return QLatin1Char('"') + out + QLatin1Char('"');
-}
-
-static bool RunVcamctlElevated(QWidget *parent, const QString &vcamctl, const QStringList &args)
-{
-	QString params;
-	for (const QString &arg : args) {
-		if (!params.isEmpty()) {
-			params += QLatin1Char(' ');
-		}
-		params += QuoteWinArg(arg);
-	}
-
-	std::wstring file_w = vcamctl.toStdWString();
-	std::wstring params_w = params.toStdWString();
-
-	HINSTANCE inst = ShellExecuteW(nullptr, L"runas", file_w.c_str(), params_w.c_str(), nullptr, SW_HIDE);
-	if ((intptr_t)inst > 32) {
-		return true;
-	}
-
-	QMessageBox::warning(parent, QTStr("Basic.VCam.Identity.Title"), QTStr("Basic.VCam.Identity.ApplyFailed"));
-	return false;
-}
-
 void OBSBasicVCamConfig::IdentityGenerate()
 {
 	QString vid = ui->identityVid->text().trimmed();
 	QString pid = ui->identityPid->text().trimmed();
 
-	/* VID-aware inference for Custom: invalid or empty fields fall
-	   through to the 8HEX default (vcam_serial_format_for is NUL-safe). */
+	/* The format follows the pair, so the pair has to be valid first; an
+	 * unvalidated fallback would generate a serial the module then
+	 * regenerates at registration. */
+	QRegularExpression hex(QStringLiteral("^[0-9A-Fa-f]{4}$"));
+	if (!hex.match(vid).hasMatch() || !hex.match(pid).hasMatch()) {
+		QMessageBox::warning(this, QTStr("Basic.VCam.Identity.Title"), QTStr("Basic.VCam.Identity.InvalidVidPid"));
+		return;
+	}
+
 	ui->identitySerial->setText(GenerateSerialFor(vid.toStdWString().c_str(), pid.toStdWString().c_str()));
 }
 
 void OBSBasicVCamConfig::IdentityReset()
 {
-	QString vcamctl = FindVcamctl();
-	if (vcamctl.isEmpty()) {
+	const std::wstring helper = vcam_identity::find_helper(QCoreApplication::applicationDirPath().toStdWString());
+	if (helper.empty()) {
+		QMessageBox::warning(this, QTStr("Basic.VCam.Identity.Title"), QTStr("Basic.VCam.Identity.NoHelper"));
+		return;
+	}
+
+	QGuiApplication::setOverrideCursor(Qt::WaitCursor);
+	const vcam_identity::RunResult result = vcam_identity::run_elevated(helper, {L"reset"});
+	QGuiApplication::restoreOverrideCursor();
+
+	switch (result.status) {
+	case vcam_identity::RunResult::Status::Cancelled:
+		QMessageBox::information(this, QTStr("Basic.VCam.Identity.Title"),
+					 QTStr("Basic.VCam.Identity.ApplyCancelled"));
+		return;
+	case vcam_identity::RunResult::Status::TimedOut:
 		QMessageBox::warning(this, QTStr("Basic.VCam.Identity.Title"),
-				     QTStr("Basic.VCam.Identity.NoHelper"));
+				     QTStr("Basic.VCam.Identity.ApplyTimeout"));
+		return;
+	case vcam_identity::RunResult::Status::Failed:
+		QMessageBox::warning(this, QTStr("Basic.VCam.Identity.Title"),
+				     QTStr("Basic.VCam.Identity.ApplyStartFailed").arg((qulonglong)result.error));
+		return;
+	case vcam_identity::RunResult::Status::Completed:
+		break;
+	}
+
+	if (result.exit_code != 0) {
+		QMessageBox::warning(this, QTStr("Basic.VCam.Identity.Title"),
+				     QTStr("Basic.VCam.Identity.ApplyExitCode").arg((qulonglong)result.exit_code));
 		return;
 	}
 
-	if (!RunVcamctlElevated(this, vcamctl, {QStringLiteral("reset")})) {
-		return;
-	}
-
-	QMessageBox::information(this, QTStr("Basic.VCam.Identity.Title"),
-				 QTStr("Basic.VCam.Identity.ApplyRequested"));
+	ReloadIdentity();
+	QMessageBox::information(this, QTStr("Basic.VCam.Identity.Title"), QTStr("Basic.VCam.Identity.ResetSucceeded"));
 }
 #endif /* _WIN32 */
 

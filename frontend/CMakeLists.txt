@@ -84,6 +84,13 @@ target_include_directories(obs-studio
   PRIVATE "${CMAKE_SOURCE_DIR}/plugins/win-dshow/virtualcam-module"
 )
 
+# Registry location of the virtual camera runtime identity, generated from the
+# same brand value the camera module compiles in (cmake/windows/virtualcam-brand.cmake)
+# so the dialog cannot end up reading a different key than the module writes.
+include("${CMAKE_SOURCE_DIR}/cmake/windows/virtualcam-brand.cmake")
+configure_file(dialogs/vcam-identity-brand.h.in "${CMAKE_CURRENT_BINARY_DIR}/vcam-identity-brand.h" @ONLY)
+target_include_directories(obs-studio PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+
 if(OS_WINDOWS)
   include(cmake/os-windows.cmake)
 elseif(OS_MACOS)
