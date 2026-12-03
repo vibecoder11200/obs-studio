@@ -214,15 +214,24 @@ The camera identity can be changed **without a rebuild**:
   in `tools/vcam-audit/README.md`) or *Custom*. Selecting a preset fills
   name, VID/PID and a **random serial in that camera's real serial format**
   (the *Regenerate* button re-rolls it for the currently typed VID/PID; the
-  field stays editable). Opening the dialog shows the currently stored
-  identity — Apply without changes changes nothing.
+  field stays editable). Opening the dialog shows the identity the last
+  registration applied — including the build default on a stock install — and
+  Apply sends only the fields you changed, so Apply without changes changes
+  nothing and never freezes the current identity into overrides. Clearing a
+  field reverts that part to the build default.
 - CLI: `core\win-dshow\data\vcamctl.exe` with `get`, `set --name N --vid
   HHHH --pid HHHH [--serial S | --generate]`, `reset`, `register`,
-  `unregister`. `--generate` writes a fresh random serial matching the
-  VID/PID's vendor format.
+  `unregister`. `get` runs without administrator rights; `set`, `reset`,
+  `register` and `unregister` need an elevated prompt (the dialog elevates
+  them for you). `--generate` writes a fresh random serial matching the
+  VID/PID's vendor format, and an explicitly empty `--vid`/`--pid` or
+  `--serial` removes that stored value instead of keeping it.
 
 Overrides are stored under `HKLM\SOFTWARE\Logitech\Identity` (admin-writable
-only) and apply at the next registration. When no serial override exists,
+only) and apply at the next registration. Each registration also records what
+it actually applied under `...\Identity\Applied` (name, VID/PID, serial), which
+is what the dialog reads back — it needs no helper process and works from a
+non-elevated OBS. When no serial override exists,
 the module generates a random serial in the identity's vendor format at its
 first registration and persists it there; `reset` clears it, so the next
 registration generates a fresh serial (reset = replaced physical camera
@@ -309,15 +318,21 @@ Workflows: `.github/workflows/build-windows.yml` (release owner),
 
 1. `CMakePresets.json` - GUID + brand variables for Windows builds
 2. `plugins/win-dshow/virtualcam-module/` - camera name, metadata, DevicePath
-   (random+persist serial, per-vendor formats), output name, `vcamctl`
+   (random+persist serial, per-vendor formats), applied-identity record,
+   output name, `vcamctl`
 3. `shared/obs-shared-memory-queue/` - queue/config file names
 4. `frontend/updater/updater.cpp` - registers the renamed DLLs after updates
 5. `frontend/dialogs/OBSBasicVCamConfig.*` - 12-preset identity dialog with
    serial generator (Windows) and runtime card label (Linux)
-6. `plugins/linux-v4l2/v4l2-output.c` - runtime card label at modprobe
-7. `plugins/mac-virtualcam/` - per-machine DAL serial
-8. `tools/vcam-audit*/` - detection audit harness + CI static gate + serial
-   format coherence
+6. `frontend/dialogs/vcam-identity.*` - Windows identity plumbing behind the
+   dialog: helper lookup, applied-identity read-back, validation, edit diff,
+   elevated helper run with its real result
+7. `cmake/windows/virtualcam-brand.cmake` - brand/identity defaults shared by
+   the module (what it compiles in) and the dialog (which key it reads)
+8. `plugins/linux-v4l2/v4l2-output.c` - runtime card label at modprobe
+9. `plugins/mac-virtualcam/` - per-machine DAL serial
+10. `tools/vcam-audit*/` - detection audit harness + CI static gate + serial
+    format coherence
 
 ## Notes
 

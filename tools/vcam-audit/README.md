@@ -100,10 +100,14 @@ out of scope.
 
 `vcamctl.exe` (shipped next to the camera DLLs under `core\win-dshow\data\`)
 changes the identity at runtime: `get` prints what the next registration will
-apply, `set --name N --vid HHHH --pid HHHH [--serial S | --generate]` writes
-the override under `HKLM\SOFTWARE\Logitech\Identity` (admin-writable only)
-and re-registers, `reset` returns to the build defaults (the next registration
-generates a fresh random serial — reset = replaced camera unit). After any change, re-run
+apply and, below that, what the last registration actually applied (recorded
+in `HKLM\SOFTWARE\Logitech\Identity\Applied`, which the OBS dialog also reads
+back). `get` needs no elevation; the write commands do. `set --name N --vid
+HHHH --pid HHHH [--serial S | --generate]` writes the override under
+`HKLM\SOFTWARE\Logitech\Identity` (admin-writable only) and re-registers; an
+explicitly empty `--vid`/`--pid` or `--serial` removes that stored value, and
+`reset` returns to the build defaults (the next registration generates a fresh
+random serial — reset = replaced camera unit). After any change, re-run
 this scan — no rebuild is needed. The presets offered in the OBS dialog use
 the same mechanism; `check-preset-coherence.ps1` (CI) guarantees they never
 collide with this blocklist.
