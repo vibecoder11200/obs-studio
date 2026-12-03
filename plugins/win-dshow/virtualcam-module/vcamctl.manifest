@@ -3,7 +3,11 @@
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
       <requestedPrivileges>
-        <requestedExecutionLevel level="requireAdministrator" uiAccess="false"/>
+        <!-- asInvoker: the read-only "get" command has to run from a normal
+             shell. Write commands check for elevation and say so; the OBS
+             settings dialog launches the helper with the "runas" verb, which
+             elevates it regardless of this level. -->
+        <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
       </requestedPrivileges>
     </security>
   </trustInfo>

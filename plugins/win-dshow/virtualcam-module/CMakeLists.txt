@@ -66,21 +66,9 @@ endif()
 
 # Neutral device identity for the virtual camera metadata (defaults keep
 # builds without presets consistent; presets override via CMakePresets.json).
-if(NOT VIRTUALCAM_BRAND_NAME)
-  set(VIRTUALCAM_BRAND_NAME "Logitech HD Pro Webcam C920")
-endif()
-if(NOT VIRTUALCAM_BRAND_COMPANY)
-  set(VIRTUALCAM_BRAND_COMPANY "Logitech")
-endif()
-if(NOT VIRTUALCAM_LEGAL_COPYRIGHT)
-  set(VIRTUALCAM_LEGAL_COPYRIGHT "(C) Logitech. All rights reserved.")
-endif()
-if(NOT VIRTUALCAM_COMMENTS)
-  set(VIRTUALCAM_COMMENTS "HD Pro Webcam C920 driver component")
-endif()
-if(NOT VIRTUALCAM_DEVICE_VIDPID)
-  set(VIRTUALCAM_DEVICE_VIDPID "vid_046d&pid_082d")
-endif()
+# Shared with the settings dialog, which needs the same brand string to build
+# the registry key it reads the runtime identity from.
+include("${CMAKE_SOURCE_DIR}/cmake/windows/virtualcam-brand.cmake")
 
 # Neutral output file name, per architecture (each architecture is its own
 # CMake configure run, so CMAKE_VS_PLATFORM_NAME is authoritative here).
@@ -204,3 +192,18 @@ set_target_properties(
   vcamctl PROPERTIES FOLDER plugins/win-dshow
                      MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 install(TARGETS vcamctl RUNTIME DESTINATION "${OBS_PLUGIN_DESTINATION}/win-dshow/data" COMPONENT Runtime)
+
+# The build-tree rundir and the installed/portable trees share one layout, so
+# the settings dialog finds the helper at the same relative path in all three.
+# Without this copy a rundir build (and the "run from the build" workflow)
+# shows "vcamctl.exe was not found next to OBS".
+add_custom_command(
+  TARGET vcamctl
+  POST_BUILD
+  COMMAND "${CMAKE_COMMAND}" -E make_directory
+          "${OBS_OUTPUT_DIR}/$<CONFIG>/${OBS_PLUGIN_DESTINATION}/win-dshow/data"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:vcamctl>"
+          "${OBS_OUTPUT_DIR}/$<CONFIG>/${OBS_PLUGIN_DESTINATION}/win-dshow/data/"
+  COMMENT "Copy vcamctl next to the virtual camera modules"
+  VERBATIM
+)

@@ -38,26 +38,32 @@ static void PrintUsage()
 		L"       vcamctl reset\n"
 		L"       vcamctl register | unregister\n"
 		L"\n"
-		L"get        print the identity the next registration will apply\n"
+		L"get        print the identity the next registration will apply (no admin needed)\n"
 		L"set        write identity values, then re-register (omit values to keep them;\n"
-		L"           --generate writes a random serial matching the vid/pid format)\n"
+		L"           --generate writes a random serial matching the vid/pid format; an\n"
+		L"           empty --vid/--pid or --serial removes that stored value)\n"
 		L"reset      remove all identity values, then re-register; the next registration\n"
 		L"           generates a fresh random serial (reset = replaced camera unit)\n"
 		L"register   re-register the module DLLs next to vcamctl (admin required)\n"
-		L"unregister unregister the module DLLs next to vcamctl\n");
+		L"unregister unregister the module DLLs next to vcamctl (admin required)\n");
 }
 
 /* ------------------------------------------------------------------------ */
 /* registry                                                                  */
 
-static bool RegReadIdentityValue(const wchar_t *value, wchar_t *out, size_t out_chars)
+static bool RegReadValue(const wchar_t *key_path, const wchar_t *value, wchar_t *out, size_t out_chars)
 {
 	DWORD size = (DWORD)(out_chars * sizeof(wchar_t));
 
 	out[0] = L'\0';
-	return RegGetValueW(HKEY_LOCAL_MACHINE, VIRTUALCAM_IDENTITY_KEY_W, value, RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
-			    nullptr, out, &size) == ERROR_SUCCESS &&
+	return RegGetValueW(HKEY_LOCAL_MACHINE, key_path, value, RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, nullptr, out,
+			    &size) == ERROR_SUCCESS &&
 	       out[0] != L'\0';
+}
+
+static bool RegReadIdentityValue(const wchar_t *value, wchar_t *out, size_t out_chars)
+{
+	return RegReadValue(VIRTUALCAM_IDENTITY_KEY_W, value, out, out_chars);
 }
 
 static bool RegWriteIdentityValue(const wchar_t *name, const wchar_t *value)
@@ -75,6 +81,62 @@ static bool RegWriteIdentityValue(const wchar_t *name, const wchar_t *value)
 	RegCloseKey(key);
 
 	return status == ERROR_SUCCESS;
+}
+
+/* Removing a value is how a caller reverts that part of the identity to the
+ * compiled default; an absent value is the success state for both callers. */
+static bool RegDeleteIdentityValue(const wchar_t *value)
+{
+	HKEY key = nullptr;
+	LSTATUS status;
+
+	status = RegOpenKeyExW(HKEY_LOCAL_MACHINE, VIRTUALCAM_IDENTITY_KEY_W, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, &key);
+	if (status != ERROR_SUCCESS) {
+		return status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND;
+	}
+
+	status = RegDeleteValueW(key, value);
+	RegCloseKey(key);
+
+	return status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND;
+}
+
+static void PrintAppliedIdentity()
+{
+	wchar_t name[128];
+	wchar_t vid[16];
+	wchar_t pid[16];
+	wchar_t serial[33];
+
+	if (!RegReadValue(VIRTUALCAM_IDENTITY_APPLIED_KEY_W, L"Name", name, _countof(name))) {
+		wprintf(L"applied: not recorded yet (the next registration records it)\n");
+		return;
+	}
+
+	if (RegReadValue(VIRTUALCAM_IDENTITY_APPLIED_KEY_W, L"Vid", vid, _countof(vid)) &&
+	    RegReadValue(VIRTUALCAM_IDENTITY_APPLIED_KEY_W, L"Pid", pid, _countof(pid))) {
+		if (RegReadValue(VIRTUALCAM_IDENTITY_APPLIED_KEY_W, L"Serial", serial, _countof(serial))) {
+			wprintf(L"applied: %s (vid_%s&pid_%s, serial %s)\n", name, vid, pid, serial);
+		} else {
+			wprintf(L"applied: %s (vid_%s&pid_%s)\n", name, vid, pid);
+		}
+	} else {
+		wprintf(L"applied: %s\n", name);
+	}
+}
+
+/* Write commands need an elevated process; with the asInvoker manifest this
+ * is the only place the requirement surfaces, so it has to be explicit. */
+static bool RequireAdmin(const wchar_t *command)
+{
+	if (IsUserAnAdmin()) {
+		return true;
+	}
+
+	wprintf(L"vcamctl: %s needs administrator rights; run it from an elevated prompt "
+		L"(the OBS settings dialog elevates it for you)\n",
+		command);
+	return false;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -334,6 +396,9 @@ static int CommandGet()
 		wprintf(L"serial:  (random, persisted at first registration) [default]\n");
 	}
 
+	wprintf(L"\n");
+	PrintAppliedIdentity();
+
 	return 0;
 }
 
@@ -363,6 +428,11 @@ static int CommandSet(int argc, wchar_t **argv)
 		}
 	}
 
+	/* An explicitly empty value removes that stored override, which is how
+	 * the settings dialog reverts a field to the compiled identity. */
+	const bool clear_vidpid = vid != nullptr && pid != nullptr && vid[0] == L'\0' && pid[0] == L'\0';
+	const bool clear_serial = serial != nullptr && serial[0] == L'\0';
+
 	if (!name && !vid && !pid && !serial && !generate) {
 		PrintUsage();
 		return 1;
@@ -376,14 +446,14 @@ static int CommandSet(int argc, wchar_t **argv)
 		return 1;
 	}
 	if (!vid != !pid) {
-		wprintf(L"vcamctl: --vid and --pid must be provided together\n");
+		wprintf(L"vcamctl: --vid and --pid must be provided together (or both empty to clear)\n");
 		return 1;
 	}
-	if (vid && !ValidHex4(vid)) {
+	if (vid && !clear_vidpid && (!ValidHex4(vid) || !ValidHex4(pid))) {
 		wprintf(L"vcamctl: invalid vid/pid (exactly 4 hex digits required)\n");
 		return 1;
 	}
-	if (serial && !ValidSerial(serial)) {
+	if (serial && !clear_serial && !ValidSerial(serial)) {
 		wprintf(L"vcamctl: invalid serial (1-32 characters: ASCII letters, digits, -_.& or space)\n");
 		return 1;
 	}
@@ -422,45 +492,73 @@ static int CommandSet(int argc, wchar_t **argv)
 		wprintf(L"vcamctl: generated serial %s\n", generated);
 	}
 
-	if ((vid || pid) && !serial && !generate) {
+	if ((vid || pid) && !clear_vidpid && !serial && !generate) {
 		wprintf(L"vcamctl: note: --vid/--pid without --serial or --generate keeps any stored serial; "
 			L"use --generate for a format-matching one\n");
 	}
 
+	if (!RequireAdmin(L"set")) {
+		return 2;
+	}
+
 	if (name && !RegWriteIdentityValue(L"Name", name)) {
-		wprintf(L"vcamctl: writing the identity failed (admin rights required)\n");
+		wprintf(L"vcamctl: writing the identity failed\n");
 		return 2;
 	}
-	if (vid && !RegWriteIdentityValue(L"Vid", vid)) {
-		wprintf(L"vcamctl: writing the identity failed (admin rights required)\n");
-		return 2;
+	if (clear_vidpid) {
+		if (!RegDeleteIdentityValue(L"Vid") || !RegDeleteIdentityValue(L"Pid")) {
+			wprintf(L"vcamctl: clearing vid/pid failed\n");
+			return 2;
+		}
+	} else if (vid) {
+		if (!RegWriteIdentityValue(L"Vid", vid) || !RegWriteIdentityValue(L"Pid", pid)) {
+			wprintf(L"vcamctl: writing the identity failed\n");
+			return 2;
+		}
 	}
-	if (vid && !RegWriteIdentityValue(L"Pid", pid)) {
-		wprintf(L"vcamctl: writing the identity failed (admin rights required)\n");
-		return 2;
-	}
-	if (serial && !RegWriteIdentityValue(L"Serial", serial)) {
-		wprintf(L"vcamctl: writing the identity failed (admin rights required)\n");
+	if (clear_serial) {
+		if (!RegDeleteIdentityValue(L"Serial")) {
+			wprintf(L"vcamctl: clearing the serial failed\n");
+			return 2;
+		}
+	} else if (serial && !RegWriteIdentityValue(L"Serial", serial)) {
+		wprintf(L"vcamctl: writing the identity failed\n");
 		return 2;
 	}
 
 	wprintf(L"identity written; re-registering...\n");
 
-	return ReRegisterModules(true) ? 0 : 2;
+	if (!ReRegisterModules(true)) {
+		return 2;
+	}
+
+	PrintAppliedIdentity();
+	return 0;
 }
 
 static int CommandReset()
 {
-	LSTATUS status = RegDeleteTreeW(HKEY_LOCAL_MACHINE, VIRTUALCAM_IDENTITY_KEY_W);
+	LSTATUS status;
+
+	if (!RequireAdmin(L"reset")) {
+		return 2;
+	}
+
+	status = RegDeleteTreeW(HKEY_LOCAL_MACHINE, VIRTUALCAM_IDENTITY_KEY_W);
 
 	if (status != ERROR_SUCCESS && status != ERROR_FILE_NOT_FOUND && status != ERROR_PATH_NOT_FOUND) {
-		wprintf(L"vcamctl: resetting the identity failed (admin rights required)\n");
+		wprintf(L"vcamctl: resetting the identity failed\n");
 		return 2;
 	}
 
 	wprintf(L"identity reset to build defaults; re-registering...\n");
 
-	return ReRegisterModules(true) ? 0 : 2;
+	if (!ReRegisterModules(true)) {
+		return 2;
+	}
+
+	PrintAppliedIdentity();
+	return 0;
 }
 
 /* ========================================================================= */
@@ -490,14 +588,10 @@ int main(void)
 	if (wcscmp(argv[1], L"register") == 0) {
 		/* Registration writes HKLM/HKCR: a non-elevated run would leave
 		   a half-registered module instead of a clear failure. */
-		if (!IsUserAnAdmin()) {
-			wprintf(L"vcamctl: register requires admin rights (run from an elevated shell)\n");
-			return 2;
-		}
-		return ReRegisterModules(true) ? 0 : 2;
+		return RequireAdmin(L"register") && ReRegisterModules(true) ? 0 : 2;
 	}
 	if (wcscmp(argv[1], L"unregister") == 0) {
-		return ReRegisterModules(false) ? 0 : 2;
+		return RequireAdmin(L"unregister") && ReRegisterModules(false) ? 0 : 2;
 	}
 
 	PrintUsage();

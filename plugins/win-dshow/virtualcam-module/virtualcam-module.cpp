@@ -482,6 +482,36 @@ static void ResolveRegistrationIdentity(wchar_t *name, size_t name_chars, wchar_
 	}
 }
 
+/* Records the identity this registration applied, so the settings dialog can
+ * display the live identity - compiled defaults included - instead of showing
+ * empty fields on an install that carries no registry override. Best effort: a
+ * non-elevated regsvr32 cannot write HKLM, and the dialog then falls back to
+ * the pending overrides. */
+static void RegWriteAppliedIdentity(const wchar_t *name, const wchar_t *vid, const wchar_t *pid, const wchar_t *serial)
+{
+	HKEY key = nullptr;
+	LSTATUS status;
+
+	/* The key carries the full applied identity after every registration, so
+	   a value that no longer applies (e.g. a cleared override) must not
+	   survive from the previous one. */
+	RegDeleteTreeW(HKEY_LOCAL_MACHINE, VIRTUALCAM_IDENTITY_APPLIED_KEY_W);
+
+	status = RegCreateKeyExW(HKEY_LOCAL_MACHINE, VIRTUALCAM_IDENTITY_APPLIED_KEY_W, 0, nullptr, REG_OPTION_NON_VOLATILE,
+				 KEY_SET_VALUE | KEY_WOW64_64KEY, nullptr, &key, nullptr);
+	if (status != ERROR_SUCCESS) {
+		LogIdentity(L"vcam-module: could not record the applied identity (admin rights required)");
+		return;
+	}
+
+	RegSetValueExW(key, L"Name", 0, REG_SZ, (const BYTE *)name, string_size(name));
+	RegSetValueExW(key, L"Vid", 0, REG_SZ, (const BYTE *)vid, string_size(vid));
+	RegSetValueExW(key, L"Pid", 0, REG_SZ, (const BYTE *)pid, string_size(pid));
+	RegSetValueExW(key, L"Serial", 0, REG_SZ, (const BYTE *)serial, string_size(serial));
+
+	RegCloseKey(key);
+}
+
 /* ========================================================================= */
 
 STDAPI DllRegisterServer()
@@ -523,6 +553,10 @@ STDAPI DllRegisterServer()
 			/* Best effort: a missing DevicePath degrades to a detectable
 			   device, not to a broken one. */
 			RegFilterDevicePath(CLSID_OBS_VirtualVideo, vidpid, serial, vcam_serial_format_for(vid, pid));
+
+			/* Same for the read-back key: without it the dialog can only
+			   show the pending overrides, not the applied identity. */
+			RegWriteAppliedIdentity(name, vid, pid, serial);
 		}
 
 		CoUninitialize();

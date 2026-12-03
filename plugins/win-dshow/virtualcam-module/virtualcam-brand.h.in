@@ -11,3 +11,8 @@
  * only) and honored by DllRegisterServer: values Name/Serial/Vid/Pid replace
  * the compiled identity at registration time. */
 #define VIRTUALCAM_IDENTITY_KEY_W L"SOFTWARE\\" VIRTUALCAM_BRAND_COMPANY_W L"\\Identity"
+
+/* Subkey where DllRegisterServer records the identity it actually applied, so
+ * the settings dialog can show the live identity (compiled defaults included)
+ * without asking the helper, and without guessing. */
+#define VIRTUALCAM_IDENTITY_APPLIED_KEY_W VIRTUALCAM_IDENTITY_KEY_W L"\\Applied"
